@@ -1,0 +1,17 @@
+# Сборка
+.build/
+build/
+*.log
+
+# Снимки карты в режиме разработки (показывают вашу квартиру)
+map-preview*.png
+
+# Личные данные: планы квартир и списки устройств
+plan*.json
+alice-devices*.json
+
+# macOS и редакторы
+.DS_Store
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
