@@ -37,6 +37,8 @@ final class HomeScene: ObservableObject {
     private var powerLinked: [Int: String] = [:]
     private var aspect: CGFloat = 1
     private var cancellables = Set<AnyCancellable>()
+    /// Снимок для виджета: камера без анимации и всегда в наклоне, а не сверху
+    private var snapshotMode = false
 
     private var H: Double { plan.wallHeight }
 
@@ -996,6 +998,12 @@ final class HomeScene: ObservableObject {
 
     // MARK: - Подсветка при наведении
 
+    /// Для демо-ролика: устройства-светильники, которые есть в Яндексе (их подсвечиваем по очереди)
+    func demoHoverIndices(limit: Int) -> [Int] {
+        let lightKinds: Set<String> = ["spots", "ceiling", "pendant", "sconce", "strip", "track", "mirror"]
+        return Array(linked.keys.sorted().filter { lightKinds.contains(plan.devices[$0].kind) }.prefix(limit))
+    }
+
     func setHover(device: Int?, room: String?) {
         if device != hovered {
             if let old = hovered { setHighlight(old, false) }
@@ -1078,8 +1086,9 @@ final class HomeScene: ObservableObject {
 
     private func updateCamera() {
         // Камера неподвижна: наклон фиксированный, в виде сверху — почти вертикально
-        let elevation = topView ? 1.5 : 0.98
-        let spin = topView ? 0.0 : yaw
+        let top = topView && !snapshotMode
+        let elevation = top ? 1.5 : 0.98
+        let spin = top ? 0.0 : yaw
         root.eulerAngles.y = CGFloat(-spin)
 
         let dist = 30.0
@@ -1094,7 +1103,7 @@ final class HomeScene: ObservableObject {
         let right = simd_normalize(simd_cross(f, SIMD3(0, 1, 0)))
         let up = simd_cross(right, f)
         var maxX = 0.0, maxY = 0.0
-        let spins = topView ? [0.0] : stride(from: 0.0, to: 2 * Double.pi, by: Double.pi / 18).map { $0 }
+        let spins = top ? [0.0] : stride(from: 0.0, to: 2 * Double.pi, by: Double.pi / 18).map { $0 }
         for a in spins {
             for x in [extent.x0, extent.x1] { for z in [extent.z0, extent.z1] { for y in [-0.2, H] {
                 let lx = x - center.x, lz = z - center.y
@@ -1108,9 +1117,9 @@ final class HomeScene: ObservableObject {
         // Стены, повёрнутые к камере, срезаем — видно, что внутри
         let horizontal = SIMD2(sin(spin), cos(spin))
         SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0.2
+        SCNTransaction.animationDuration = snapshotMode ? 0 : 0.2
         for (node, normal) in cutWalls {
-            let facing = !topView && simd_dot(normal, horizontal) > 0.2
+            let facing = !top && simd_dot(normal, horizontal) > 0.2
             node.scale = SCNVector3(1, facing ? CGFloat(0.12 / H) : 1, 1)
         }
         SCNTransaction.commit()
@@ -1136,6 +1145,59 @@ final class HomeScene: ObservableObject {
            let png = rep.representation(using: .png, properties: [:]) {
             try? png.write(to: url)
         }
+    }
+
+    // MARK: - Снимок для виджета
+
+    struct WidgetSpot {
+        /// id плитки (для объединённых устройств — id группы)
+        let id: String
+        /// Положение на картинке: 0…1 от левого верхнего угла
+        let x: Double
+        let y: Double
+    }
+
+    /// Карта в исходном ракурсе (как при открытии панели) и точки устройств на ней — для виджета «Квартира».
+    func widgetSnapshot(size: CGSize) -> (png: Data, spots: [WidgetSpot])? {
+        guard let device = MTLCreateSystemDefaultDevice(), let store else { return nil }
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = cameraNode
+
+        let oldAspect = aspect, oldYaw = yaw
+        snapshotMode = true
+        aspect = size.width / size.height
+        yaw = Self.defaultYaw
+        updateCamera()
+
+        let image = renderer.snapshot(atTime: CACurrentMediaTime(), with: size, antialiasingMode: .multisampling4X)
+
+        // Где на картинке каждое устройство: ортографическая проекция главной точки из плана
+        var spots: [WidgetSpot] = []
+        if let scale = cameraNode.camera?.orthographicScale, scale > 0 {
+            for (i, d) in plan.devices.enumerated() {
+                guard d.pos.count == 2, let id = linked[i],
+                      let node = root.childNode(withName: "device:\(i)", recursively: true) else { continue }
+                let (mn, mx) = node.boundingBox
+                let mid = SCNVector3((mn.x + mx.x) / 2, (mn.y + mx.y) / 2, (mn.z + mx.z) / 2)
+                let y = Double(node.convertPosition(mid, to: root).y)
+                let world = root.convertPosition(p(d.pos[0], y, d.pos[1]), to: nil)
+                let local = cameraNode.convertPosition(world, from: nil)
+                let u = 0.5 + Double(local.x) / (scale * Double(aspect)) / 2
+                let v = 0.5 - Double(local.y) / scale / 2
+                guard (0.02...0.98).contains(u), (0.02...0.98).contains(v) else { continue }
+                spots.append(WidgetSpot(id: store.displayID(for: id), x: u, y: v))
+            }
+        }
+
+        aspect = oldAspect
+        yaw = oldYaw
+        updateCamera()
+        snapshotMode = false
+
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return nil }
+        return (png, spots)
     }
 
     // MARK: - Мышь

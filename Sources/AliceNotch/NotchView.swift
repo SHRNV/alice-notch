@@ -48,7 +48,7 @@ enum NotchLayout {
         if let id = model.detailDeviceID, store.device(id) != nil {
             inner = headerHeight + sectionSpacing + min(model.detailContentHeight, maxDetailHeight) + error
         } else if !model.devicesMode {
-            inner = headerHeight + sectionSpacing + scenarioListHeight(count: store.scenarios.count) + error
+            inner = headerHeight + sectionSpacing + scenarioListHeight(count: scenarioRows(store)) + error
         } else {
             let count = store.visibleDevices.count
             let content = count == 0 ? 96 : gridHeight(count: count)
@@ -67,6 +67,15 @@ enum NotchLayout {
         expanded
             ? panelWidth(wide: wide) + 2 * expandedTopRadius
             : notchWidth + 2 * collapsedTopRadius
+    }
+
+    /// Сколько строк в списке сценариев (0 — пустой список). С 3D-картой фасты показаны иконками под ней,
+    /// без карты — строками в списке, и в конце добавляется строка «Новый фаст».
+    @MainActor
+    static func scenarioRows(_ store: HomeStore) -> Int {
+        let count = store.listScenarios.count
+        if count == 0 { return 0 }
+        return mapEnabled ? count : count + 1
     }
 
     static func scenarioListHeight(count: Int) -> CGFloat {
@@ -126,6 +135,40 @@ enum Prefs {
 
     static func parsePinned(_ raw: String) -> [String] {
         raw.split(separator: ",").map(String.init)
+    }
+
+    static let dockScenariosKey = "dockScenarios"
+
+    /// Сценарии «Дома с Алисой», вынесенные кнопками под 3D-карту рядом с фастами
+    static var dockScenarios: [String] {
+        get { parsePinned(UserDefaults.standard.string(forKey: dockScenariosKey) ?? "") }
+        set { UserDefaults.standard.set(newValue.joined(separator: ","), forKey: dockScenariosKey) }
+    }
+
+    static func toggleDock(_ id: String) {
+        var list = dockScenarios
+        if let i = list.firstIndex(of: id) { list.remove(at: i) } else { list.append(id) }
+        dockScenarios = list
+    }
+
+    static let pinnedDevicesKey = "pinnedDevices"
+    /// Сколько устройств помещается в большой виджет
+    static let maxPinnedDevices = 12
+
+    /// Устройства, закреплённые для виджета «Устройства» (id плиток по порядку)
+    static var pinnedDevices: [String] {
+        get { parsePinned(UserDefaults.standard.string(forKey: pinnedDevicesKey) ?? "") }
+        set { UserDefaults.standard.set(newValue.joined(separator: ","), forKey: pinnedDevicesKey) }
+    }
+
+    static func togglePinDevice(_ id: String) {
+        var pinned = pinnedDevices
+        if let i = pinned.firstIndex(of: id) {
+            pinned.remove(at: i)
+        } else if pinned.count < maxPinnedDevices {
+            pinned.append(id)
+        }
+        pinnedDevices = pinned
     }
 
     /// Закрепить или открепить сценарий
@@ -260,6 +303,7 @@ struct ExpandedView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(height: NotchLayout.errorHeight)
+                        .help(error)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -294,6 +338,7 @@ struct ExpandedView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.8))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
             if model.devicesMode && store.anyVisibleOn {
@@ -321,7 +366,7 @@ struct ExpandedView: View {
             deviceGrid
         } else {
             ScenarioList(store: store)
-                .frame(height: NotchLayout.scenarioListHeight(count: store.scenarios.count))
+                .frame(height: NotchLayout.scenarioListHeight(count: NotchLayout.scenarioRows(store)))
                 .transition(.opacity)
         }
     }
@@ -351,6 +396,7 @@ struct ExpandedView: View {
                                pending: store.isPending(device.id),
                                onTap: { Task { await store.toggle(device.id) } },
                                onOpen: { model.openDetail(device.id) })
+                    .contextMenu { WidgetPinMenu(deviceID: device.id) }
                 }
             }
             let rows = Int(ceil(Double(devices.count) / Double(NotchLayout.columns)))
@@ -616,39 +662,59 @@ struct ScenarioList: View {
     @AppStorage(Prefs.pinnedScenariosKey) private var pinnedRaw = ""
 
     var body: some View {
-        if store.scenarios.isEmpty {
+        let scenarios = store.listScenarios
+        if scenarios.isEmpty {
             VStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 20))
                     .foregroundStyle(.white.opacity(0.5))
-                Text(store.isLoading ? "Загружаю…" : "Сценариев пока нет — создайте их в «Доме с Алисой»")
+                Text(store.isLoading ? "Загружаю…"
+                     : NotchLayout.mapEnabled ? "Сценариев пока нет — создайте их в «Доме с Алисой»" : "Сценариев пока нет")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
+                if !store.isLoading && !NotchLayout.mapEnabled {
+                    Button { MainWindowController.request("fast:new") } label: {
+                        Label("Создать фаст", systemImage: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 24)
+                            .background(Capsule().fill(NotchLayout.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Фаст — свой сценарий: шаги с устройствами по порядку")
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let pinned = Prefs.parsePinned(pinnedRaw)
             // Закреплённые — сверху, в порядке закрепления; остальные — как в «Доме с Алисой»
-            let ordered = store.scenarios.filter { pinned.contains($0.id) }
+            let ordered = scenarios.filter { pinned.contains($0.id) }
                 .sorted { (pinned.firstIndex(of: $0.id) ?? 0) < (pinned.firstIndex(of: $1.id) ?? 0) }
-                + store.scenarios.filter { !pinned.contains($0.id) }
+                + scenarios.filter { !pinned.contains($0.id) }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 8) {
                     ForEach(ordered) { scenario in
                         ScenarioRow(scenario: scenario,
                                     running: store.runningScenario == scenario.id,
                                     done: store.lastRunScenario == scenario.id,
+                                    progress: scenario.isFast && store.runningScenario == scenario.id ? store.fastProgress : nil,
                                     pinned: pinned.contains(scenario.id),
                                     canPin: pinned.count < Prefs.maxPinned,
                                     onPin: {
                                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                                             Prefs.togglePin(scenario.id)
                                         }
-                                    }) {
+                                    },
+                                    onEdit: scenario.isFast ? { MainWindowController.request(scenario.id) } : nil,
+                                    onDelete: scenario.isFast
+                                        ? { store.deleteFast(String(scenario.id.dropFirst(Fast.scenarioPrefix.count))) }
+                                        : nil) {
                             Task { await store.runScenario(scenario.id) }
                         }
                     }
+                    if !NotchLayout.mapEnabled { AddFastRow() }
                 }
             }
         }
@@ -659,16 +725,23 @@ struct ScenarioRow: View {
     let scenario: HomeStore.ScenarioItem
     let running: Bool
     let done: Bool
+    /// Какой шаг фаста выполняется: «3/7»
+    var progress: String? = nil
     let pinned: Bool
     let canPin: Bool
     let onPin: () -> Void
+    /// Только у фастов: открыть редактор и удалить
+    var onEdit: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
     let action: () -> Void
     @State private var hovering = false
     @State private var pinHover = false
+    @State private var editHover = false
 
     var body: some View {
         HStack(spacing: 0) {
             runButton
+            editButton
             pinButton
         }
         .padding(.horizontal, 8)
@@ -685,6 +758,37 @@ struct ScenarioRow: View {
         .contextMenu {
             Button(pinned ? "Убрать из быстрого доступа" : "В быстрый доступ", action: onPin)
                 .disabled(!pinned && !canPin)
+            if !scenario.isFast && NotchLayout.mapEnabled {
+                Button(Prefs.dockScenarios.contains(scenario.id) ? "Убрать из-под карты" : "Под карту, рядом с фастами") {
+                    Prefs.toggleDock(scenario.id)
+                }
+            }
+            if let onEdit {
+                Divider()
+                Button("Изменить фаст…", action: onEdit)
+            }
+            if let onDelete {
+                Button("Удалить фаст", role: .destructive, action: onDelete)
+            }
+        }
+    }
+
+    /// Карандаш у фастов: открыть редактор (виден при наведении)
+    @ViewBuilder
+    private var editButton: some View {
+        if hovering, let onEdit {
+            Button(action: onEdit) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(editHover ? 0.95 : 0.55))
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color.white.opacity(editHover ? 0.14 : 0)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { editHover = $0 }
+            .help("Изменить фаст")
+            .padding(.leading, 4)
         }
     }
 
@@ -714,7 +818,7 @@ struct ScenarioRow: View {
     private var runButton: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: Self.icon(for: scenario.name))
+                Image(systemName: scenario.symbol)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(done ? Color.white : NotchLayout.accent)
                     .frame(width: 26, height: 26)
@@ -726,6 +830,11 @@ struct ScenarioRow: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
                 if running {
+                    if let progress {
+                        Text(progress)
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
                     ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 16, height: 16)
                 } else if done {
                     Image(systemName: "checkmark")
@@ -742,7 +851,8 @@ struct ScenarioRow: View {
         }
         .buttonStyle(PressableStyle())
         .disabled(!scenario.isActive || running)
-        .help(scenario.isActive ? "Запустить «\(scenario.name)»" : "Сценарий выключен в «Доме с Алисой»")
+        .help(scenario.isActive ? "Запустить «\(scenario.name)»"
+              : scenario.isFast ? "В фасте пока нет шагов" : "Сценарий выключен в «Доме с Алисой»")
     }
 
     /// Иконка по названию сценария
@@ -763,6 +873,50 @@ struct ScenarioRow: View {
         ]
         for (keys, symbol) in table where keys.contains(where: n.contains) { return symbol }
         return "wand.and.stars"
+    }
+}
+
+extension HomeStore {
+    /// Сценарии для списка в панели: с 3D-картой фасты показаны иконками под ней, в списке — только сценарии Алисы
+    var listScenarios: [ScenarioItem] {
+        NotchLayout.mapEnabled ? scenarios.filter { !$0.isFast } : scenarios
+    }
+}
+
+extension HomeStore.ScenarioItem {
+    /// Иконка: своя у фаста, по названию — у сценария Алисы
+    var symbol: String { icon ?? ScenarioRow.icon(for: name) }
+}
+
+/// Строка «Новый фаст» в конце списка сценариев
+struct AddFastRow: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Button { MainWindowController.request("fast:new") } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.6))
+                    .frame(width: 26, height: 26)
+                    .background(Circle().strokeBorder(Color.white.opacity(hovering ? 0.5 : 0.25),
+                                                      style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                Text("Новый фаст")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.6))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: NotchLayout.scenarioRowHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(hovering ? 0.08 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { hovering = $0 }
+        .help("Фаст — свой сценарий: шаги с устройствами по порядку")
     }
 }
 
@@ -816,7 +970,7 @@ struct QuickScenarioButton: View {
                 if running {
                     ProgressView().controlSize(.small).scaleEffect(0.55)
                 } else {
-                    Image(systemName: done ? "checkmark" : ScenarioRow.icon(for: scenario.name))
+                    Image(systemName: done ? "checkmark" : scenario.symbol)
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(done ? Color.white : (hovering ? Color.white : NotchLayout.accent))
                 }
@@ -829,5 +983,21 @@ struct QuickScenarioButton: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.2), value: done)
         .help(scenario.isActive ? scenario.name : "«\(scenario.name)» выключен в «Доме с Алисой»")
+    }
+}
+
+/// Пункт контекстного меню плитки: показывать устройство в виджете «Устройства»
+struct WidgetPinMenu: View {
+    let deviceID: String
+    @AppStorage(Prefs.pinnedDevicesKey) private var pinnedRaw = ""
+
+    var body: some View {
+        let pinned = Prefs.parsePinned(pinnedRaw)
+        if pinned.contains(deviceID) {
+            Button("Убрать из виджета") { Prefs.togglePinDevice(deviceID) }
+        } else {
+            Button("Показывать в виджете") { Prefs.togglePinDevice(deviceID) }
+                .disabled(pinned.count >= Prefs.maxPinnedDevices)
+        }
     }
 }

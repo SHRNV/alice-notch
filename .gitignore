@@ -2,6 +2,7 @@
 .build/
 build/
 *.log
+widget-diag.log
 
 # Снимки карты в режиме разработки (показывают вашу квартиру)
 map-preview*.png
@@ -10,8 +11,17 @@ map-preview*.png
 plan*.json
 alice-devices*.json
 
+# Генерируется из project.yml при сборке
+AliceNotch.xcodeproj/
+Resources/Widgets/
+
 # macOS и редакторы
 .DS_Store
 .swiftpm/
 *.xcodeproj/
 xcuserdata/
+
+# Записи экрана для промо
+demo-raw.mov
+*.mov
+demo-record.log

@@ -27,6 +27,10 @@ final class NotchController {
     private var expandTask: Task<Void, Never>?
     private var collapseTask: Task<Void, Never>?
     private var refreshTimer: Timer?
+    /// Панель закрылась (для виджетов: можно перерисовать снимок карты)
+    var onCollapse: (() -> Void)?
+    /// Загрузили другой план квартиры
+    var onPlanChanged: (() -> Void)?
 
     /// Окно с запасом под самую большую панель; лишнее прозрачно и не ловит мышь в свёрнутом виде.
     private static let windowSize = CGSize(width: 920, height: 640)
@@ -55,11 +59,10 @@ final class NotchController {
         }
     }
 
-    /// Режим разработки: если рядом лежат исходники, сохраняем туда снимки 3D-карты
+    /// Режим разработки: снимок 3D-карты в папку из переменной окружения ALICENOTCH_PREVIEW_DIR
     private func writeDevPreviews() {
-        let dev = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Claude/Projects/Умный дом/AliceNotch", isDirectory: true)
-        guard home != nil, FileManager.default.fileExists(atPath: dev.path) else { return }
+        guard home != nil, let path = ProcessInfo.processInfo.environment["ALICENOTCH_PREVIEW_DIR"] else { return }
+        let dev = URL(fileURLWithPath: path, isDirectory: true)
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)   // ждём загрузки устройств
             guard let home = self?.home else { return }
@@ -110,6 +113,220 @@ final class NotchController {
         home = scene
         NotchLayout.mapEnabled = scene != nil && Prefs.showMap
         hosting?.rootView = makeRoot()
+        onPlanChanged?()
+    }
+
+    // MARK: - Демо-ролик
+
+    private var demoTask: Task<Void, Never>?
+
+    /// Сценарий промо-ролика (alicenotch://demo), около 45 секунд. Команды в Яндекс не уходят —
+    /// всё меняется только на экране (store.demoMode), в конце состояние возвращается.
+    /// Панель: выезд, оборот квартиры, подсветка ламп, свет на карте, сценарий, плитки, карточка
+    /// с цветом и яркостью, фильтр комнаты, шторы, вид сверху. Потом панель уезжает — и видно,
+    /// как на рабочем столе меняются виджеты.
+    func runDemo() {
+        demoTask?.cancel()
+        demoTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let store = self.store
+
+            func pause(_ seconds: Double) async -> Bool {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return !Task.isCancelled
+            }
+            func ui(_ change: () -> Void) {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.85), change)
+            }
+
+            // Что показывать — выбираем из настоящего дома
+            let display = store.displayDevices
+            let lights = display.filter { $0.type.contains("light") && $0.isOn != nil && !$0.stateless }
+            let colorLight = lights.first { $0.color?.supportsColor == true } ?? lights.first
+            let otherLight = lights.first { $0.id != colorLight?.id }
+            let curtain = display.first { d in
+                d.type.hasPrefix("devices.types.openable.curtain")
+                    && d.controls.contains { if case .range(let r) = $0 { return r.instance == "open" }; return false }
+            }
+            let pinned = Prefs.pinnedScenarios
+            let scenario = pinned.compactMap { id in store.scenarios.first { $0.id == id && $0.isActive } }.first
+                ?? store.scenarios.first { $0.isActive }
+            let scenario2 = store.scenarios.first { $0.isActive && $0.id != scenario?.id } ?? scenario
+            let scenario3 = store.scenarios.first { $0.isActive && $0.id != scenario?.id && $0.id != scenario2?.id } ?? scenario2
+            let humidifier = display.first { $0.type.hasPrefix("devices.types.humidifier") && $0.isOn != nil }
+            let savedPins = pinned
+
+            func finish() async {
+                await store.endDemo()
+                Prefs.pinnedScenarios = savedPins
+            }
+
+            store.beginDemo()
+            NSApp.hideOtherApplications(nil)   // чистый рабочий стол: видны только виджеты
+            defer {
+                NSApp.unhideAllApplications(nil)
+            }
+            // Начинаем с выключенного света, чтобы было видно, как он загорается
+            for d in [colorLight, otherLight, humidifier].compactMap({ $0 }) { await store.setPower(d.id, on: false) }
+
+            self.collapse()
+            guard await pause(1.5) else { await finish(); return }
+
+            // 1. Панель выезжает из чёлки
+            self.expand(pinned: true)
+            guard await pause(1.2) else { await finish(); return }
+
+            // 2. Полный оборот квартиры
+            let steps = 300
+            for _ in 0..<steps {
+                self.home?.rotate(by: 2 * Double.pi / Double(steps))
+                guard await pause(5.0 / Double(steps)) else { await finish(); return }
+            }
+            guard await pause(0.4) else { await finish(); return }
+
+            // 3. Наведение: лампы подсвечиваются
+            for index in self.home?.demoHoverIndices(limit: 4) ?? [] {
+                self.home?.setHover(device: index, room: nil)
+                guard await pause(0.6) else { await finish(); return }
+            }
+            self.home?.setHover(device: nil, room: nil)
+
+            // 4. Свет загорается на карте
+            if let colorLight {
+                await store.setPower(colorLight.id, on: true)
+                guard await pause(1.3) else { await finish(); return }
+            }
+
+            // 5. Сценарии: запуск в один клик, закрепление (встаёт наверх) и ещё один запуск
+            if let scenario {
+                await store.runScenario(scenario.id)
+                guard await pause(0.6) else { await finish(); return }
+            }
+            if let scenario2, !Prefs.pinnedScenarios.contains(scenario2.id) {
+                ui { Prefs.togglePin(scenario2.id) }
+                guard await pause(1.2) else { await finish(); return }
+            }
+            if let scenario2, scenario2.id != scenario?.id {
+                await store.runScenario(scenario2.id)
+                guard await pause(0.6) else { await finish(); return }
+            }
+
+            // 6. Панель раздвигается до плиток устройств, включаем ещё одну лампу
+            ui { self.model.showDevices = true }
+            guard await pause(1.4) else { await finish(); return }
+            if let otherLight {
+                await store.setPower(otherLight.id, on: true)
+                guard await pause(1.0) else { await finish(); return }
+            }
+
+            // 6б. Увлажнитель: включаем (на карте пар) и задаём влажность в карточке
+            if let humidifier {
+                await store.setPower(humidifier.id, on: true)
+                guard await pause(1.2) else { await finish(); return }
+                let humidity = humidifier.controls.compactMap { c -> RangeControl? in
+                    if case .range(let r) = c, r.instance == "humidity" { return r }
+                    return nil
+                }.first
+                let mode = humidifier.controls.compactMap { c -> ModeControl? in
+                    if case .mode(let m) = c { return m }
+                    return nil
+                }.first
+                if humidity != nil || mode != nil {
+                    ui { self.model.openDetail(humidifier.id) }
+                    guard await pause(1.0) else { await finish(); return }
+                    if humidity != nil {
+                        for value in [40.0, 50.0, 60.0] {
+                            await store.setRange(humidifier.id, instance: "humidity", value: value)
+                            guard await pause(0.6) else { await finish(); return }
+                        }
+                    }
+                    if let mode, let next = mode.modes.first(where: { $0 != mode.value }) {
+                        await store.setMode(humidifier.id, instance: mode.instance, value: next)
+                        guard await pause(0.9) else { await finish(); return }
+                    }
+                    ui { self.model.detailDeviceID = nil }
+                    guard await pause(0.7) else { await finish(); return }
+                }
+            }
+
+            // 6в. Быстрый доступ: закреплённые сценарии кнопками в шапке
+            if let scenario3 {
+                await store.runScenario(scenario3.id)
+                guard await pause(0.8) else { await finish(); return }
+            }
+
+            // 7. Карточка лампы: цвет и яркость
+            if let colorLight {
+                ui { self.model.openDetail(colorLight.id) }
+                guard await pause(1.2) else { await finish(); return }
+                if let control = colorLight.color, control.supportsColor {
+                    for hue in [275.0, 200.0, 25.0, 320.0] {
+                        await store.setColor(colorLight.id, control.colorValue(hue: hue))
+                        guard await pause(0.8) else { await finish(); return }
+                    }
+                }
+                if colorLight.brightness != nil {
+                    for value in [25.0, 60.0, 100.0] {
+                        await store.setRange(colorLight.id, instance: "brightness", value: value)
+                        guard await pause(0.6) else { await finish(); return }
+                    }
+                }
+                ui { self.model.detailDeviceID = nil }
+                guard await pause(0.8) else { await finish(); return }
+            }
+
+            // 8. Фильтр по комнате
+            if let room = colorLight?.roomID {
+                ui { store.selectedRoomID = room }
+                guard await pause(1.8) else { await finish(); return }
+                ui { store.selectedRoomID = nil }
+                guard await pause(0.8) else { await finish(); return }
+            }
+
+            // 9. Шторы
+            if let curtain {
+                await store.setRange(curtain.id, instance: "open", value: 85)
+                guard await pause(1.6) else { await finish(); return }
+                await store.setRange(curtain.id, instance: "open", value: 15)
+                guard await pause(1.4) else { await finish(); return }
+            }
+
+            // 10. Вид сверху и обратно
+            self.home?.toggleTopView()
+            guard await pause(2.0) else { await finish(); return }
+            self.home?.resetView()
+            guard await pause(1.0) else { await finish(); return }
+
+            // 11. Обратно к сценариям, панель уезжает
+            ui { self.model.showDevices = false }
+            guard await pause(1.0) else { await finish(); return }
+            self.collapse()
+            guard await pause(2.0) else { await finish(); return }
+
+            // 12. Виджеты на рабочем столе реагируют на изменения
+            if let otherLight {
+                await store.setPower(otherLight.id, on: false)
+                guard await pause(2.2) else { await finish(); return }
+            }
+            if let scenario2 {
+                await store.runScenario(scenario2.id)
+                guard await pause(1.0) else { await finish(); return }
+            }
+            if let colorLight {
+                await store.setPower(colorLight.id, on: false)
+                guard await pause(2.2) else { await finish(); return }
+                await store.setPower(colorLight.id, on: true)
+                guard await pause(2.5) else { await finish(); return }
+            }
+
+            await finish()
+        }
+    }
+
+    /// Снимок карты для виджета «Квартира». Только при закрытой панели — живую сцену в этот момент не трогаем.
+    func widgetMapSnapshot(size: CGSize) -> (png: Data, spots: [HomeScene.WidgetSpot])? {
+        guard !model.isExpanded, let home else { return nil }
+        return home.widgetSnapshot(size: size)
     }
 
     /// Переключили «3D-карту» в настройках — перестраиваем панель
@@ -296,6 +513,7 @@ final class NotchController {
         expandTask = nil
         guard model.isExpanded else { return }
         model.isExpanded = false
+        defer { onCollapse?() }
         model.pinned = false
         model.detailDeviceID = nil
         model.showDevices = false

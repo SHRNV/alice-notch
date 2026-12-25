@@ -1,0 +1,71 @@
+# Проект Xcode для XcodeGen (https://github.com/yonaskolb/XcodeGen).
+# build.sh сам генерирует из него AliceNotch.xcodeproj и собирает приложение вместе с виджетом.
+name: AliceNotch
+
+options:
+  bundleIdPrefix: dev.alicenotch
+  createIntermediateGroups: true
+  developmentLanguage: ru
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.4"
+    CURRENT_PROJECT_VERSION: "3"
+    # Локальная подпись без аккаунта разработчика («Sign to Run Locally»)
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  AliceNotch:
+    type: application
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - path: Sources/AliceNotch
+      - path: Resources/AppIcon.icns
+        buildPhase: resources
+      - path: Resources/Localization
+        buildPhase: resources
+    dependencies:
+      - target: AliceWidgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: AliceNotch
+        PRODUCT_BUNDLE_IDENTIFIER: dev.alicenotch.app
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+
+  AliceWidgets:
+    type: app-extension
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources/AliceWidgets
+    info:
+      path: Resources/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Алиса в чёлке
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "14.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Resources/Widgets/Widgets.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # Виджет читает только файл с данными, который пишет приложение
+        com.apple.security.temporary-exception.files.home-relative-path.read-only:
+          - /Library/Application Support/AliceNotch/
+    settings:
+      base:
+        PRODUCT_NAME: AliceWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: dev.alicenotch.app.widgets
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"

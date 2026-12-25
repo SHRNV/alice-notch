@@ -67,9 +67,29 @@ final class HomeStore: ObservableObject {
         let id: String
         let name: String
         let isActive: Bool
+        /// Своя иконка (у фастов); у сценариев Алисы подбирается по названию
+        var icon: String? = nil
+        /// Фаст — свой сценарий, который выполняет само приложение
+        var isFast = false
     }
 
+    /// Фасты и сценарии «Дома с Алисой» одним списком (фасты — первыми)
     @Published private(set) var scenarios: [ScenarioItem] = []
+    /// Свои сценарии: шаги выполняются по порядку (см. Fasts.swift)
+    @Published private(set) var fasts: [Fast] = FastStore.load()
+    /// Какой шаг фаста сейчас выполняется: «3/7»
+    @Published private(set) var fastProgress: String?
+    private var yandexScenarios: [ScenarioItem] = []
+    /// Пока идёт фаст, ошибки шагов копятся здесь, а не показываются по одной
+    private var errorSink: [String]?
+    /// Остановить выполняемый фаст (долгие паузы)
+    private var fastCancelled = false
+
+    var isFastRunning: Bool { runningScenario?.hasPrefix(Fast.scenarioPrefix) == true }
+
+    func cancelFast() {
+        if isFastRunning { fastCancelled = true }
+    }
     /// Сценарий, который сейчас запускается
     @Published private(set) var runningScenario: String?
     /// Только что успешно запущенный сценарий (для галочки)
@@ -97,6 +117,7 @@ final class HomeStore: ObservableObject {
     init() {
         token = Keychain.load()
         isConnected = token != nil
+        rebuildScenarios()
     }
 
     var visibleDevices: [DeviceItem] {
@@ -238,8 +259,30 @@ final class HomeStore: ObservableObject {
     // MARK: - Загрузка
 
     /// force = false — не дёргать API чаще раза в 5 секунд (при каждом наведении на чёлку).
+    // MARK: - Демо-режим (для промо-ролика)
+
+    /// В демо-режиме команды не уходят в Яндекс: меняется только картинка в приложении и виджетах
+    @Published private(set) var demoMode = false
+    private var demoSaved: [DeviceItem]?
+
+    func beginDemo() {
+        demoSaved = devices
+        demoMode = true
+    }
+
+    /// Конец ролика: возвращаем всё как было и подтягиваем настоящее состояние
+    func endDemo() async {
+        demoMode = false
+        if let saved = demoSaved { devices = saved }
+        demoSaved = nil
+        runningScenario = nil
+        lastRunScenario = nil
+        selectedRoomID = nil
+        await refresh()
+    }
+
     func refresh(force: Bool = true) async {
-        guard let token, !isLoading else { return }
+        guard let token, !isLoading, !demoMode else { return }
         if !force, let last = lastRefresh, Date().timeIntervalSince(last) < 5 { return }
         isLoading = true
         defer { isLoading = false }
@@ -316,10 +359,10 @@ final class HomeStore: ObservableObject {
         }
         protectedUntil = protectedUntil.filter { $0.value > now }
 
-        let newScenarios = (info.scenarios ?? []).map {
+        yandexScenarios = (info.scenarios ?? []).map {
             ScenarioItem(id: $0.id, name: $0.name ?? "Сценарий", isActive: $0.isActive ?? true)
         }
-        if newScenarios != scenarios { scenarios = newScenarios }
+        rebuildScenarios()
 
         let usedRooms = Set(sorted.compactMap(\.roomID))
         rooms = (info.rooms ?? [])
@@ -385,7 +428,7 @@ final class HomeStore: ObservableObject {
 
     /// Пульт и другие устройства без обратной связи: отправляем команду, состояние не запоминаем
     func press(_ id: String, on: Bool) async {
-        guard let token, !pending.contains(id) else { return }
+        guard let token, !pending.contains(id), !demoMode else { return }
         pending.insert(id)
         defer { pending.remove(id) }
         do {
@@ -423,6 +466,11 @@ final class HomeStore: ObservableObject {
         pending.formUnion(ids)
         defer { pending.subtract(ids) }
 
+        if demoMode {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            return true
+        }
+
         do {
             try await YandexIoTClient(token: token).setOnOff(ids.map { (id: $0, on: on) })
             protect(ids)
@@ -443,8 +491,20 @@ final class HomeStore: ObservableObject {
     // MARK: - Сценарии
 
     func runScenario(_ id: String) async {
+        if id.hasPrefix(Fast.scenarioPrefix) {
+            if let fast = fasts.first(where: { $0.scenarioID == id }) { await runFast(fast) }
+            return
+        }
         guard let token, runningScenario == nil else { return }
         runningScenario = id
+        if demoMode {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            runningScenario = nil
+            lastRunScenario = id
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if lastRunScenario == id { lastRunScenario = nil }
+            return
+        }
         do {
             try await YandexIoTClient(token: token).runScenario(id)
             runningScenario = nil
@@ -457,6 +517,132 @@ final class HomeStore: ObservableObject {
         } catch {
             runningScenario = nil
             show(error)
+        }
+    }
+
+    // MARK: - Фасты
+
+    private func rebuildScenarios() {
+        let own = fasts.map {
+            ScenarioItem(id: $0.scenarioID, name: $0.name, isActive: !$0.steps.isEmpty, icon: $0.icon, isFast: true)
+        }
+        let all = own + yandexScenarios
+        if all != scenarios { scenarios = all }
+    }
+
+    /// Сохранить новый или изменённый фаст
+    func saveFast(_ fast: Fast) {
+        if let i = fasts.firstIndex(where: { $0.id == fast.id }) {
+            fasts[i] = fast
+        } else {
+            fasts.append(fast)
+        }
+        FastStore.save(fasts)
+        rebuildScenarios()
+    }
+
+    func deleteFast(_ id: String) {
+        guard let fast = fasts.first(where: { $0.id == id }) else { return }
+        fasts.removeAll { $0.id == id }
+        FastStore.save(fasts)
+        Prefs.pinnedScenarios = Prefs.pinnedScenarios.filter { $0 != fast.scenarioID }
+        rebuildScenarios()
+    }
+
+    /// Выполнить фаст: блоки идут строго по порядку, внутри блока — настройки одного устройства. Фаст можно запустить и несохранённым (кнопка «Проверить»).
+    func runFast(_ fast: Fast) async {
+        guard token != nil, runningScenario == nil, !fast.steps.isEmpty else { return }
+        let sid = fast.scenarioID
+        runningScenario = sid
+        fastCancelled = false
+        // Запуск из виджета сразу после старта приложения — устройств ещё нет
+        if devices.isEmpty { await refresh() }
+
+        var failed: [String] = []
+        var poweredAt: [String: Date] = [:]
+        for (n, step) in fast.steps.enumerated() {
+            if fastCancelled { break }
+            fastProgress = "\(n + 1)/\(fast.steps.count)"
+            if let seconds = step.pauseSeconds {
+                // Пауза любой длины, но её можно прервать кнопкой фаста
+                let end = Date().addingTimeInterval(max(0, seconds))
+                while !fastCancelled, Date() < end {
+                    let left = end.timeIntervalSinceNow
+                    try? await Task.sleep(nanoseconds: UInt64(min(max(left, 0), 0.5) * 1_000_000_000))
+                }
+                continue
+            }
+            guard let before = device(step.deviceID) else {
+                failed.append("\(step.deviceName): не найдено")
+                continue
+            }
+            // Настройки одного устройства идут по очереди: включить → яркость → цвет → остальное
+            for action in step.ordered {
+                // Лампа за выключателем выходит в сеть не сразу после подачи питания:
+                // ждём несколько секунд и даём таким командам больше попыток
+                let sincePower = poweredAt[step.deviceID].map { Date().timeIntervalSince($0) }
+                let justPowered = (sincePower ?? 100) < 30
+                if let sincePower, sincePower < 5, !demoMode {
+                    try? await Task.sleep(nanoseconds: UInt64((5 - sincePower) * 1_000_000_000))
+                }
+                var attempts = justPowered ? 6 : 2
+                var ok = false
+                while attempts > 0 && !ok {
+                    attempts -= 1
+                    errorSink = []
+                    await perform(action, on: step.deviceID)
+                    ok = errorSink?.isEmpty ?? true
+                    errorSink = nil
+                    if !ok && attempts > 0 { try? await Task.sleep(nanoseconds: 3_000_000_000) }
+                }
+                if !ok {
+                    failed.append("\(step.deviceName): \(FastCatalog.describe(action, device: before).lowercased())")
+                }
+                // Запоминаем, когда подали питание на лампы за выключателем (объединённое устройство)
+                if case .power(let on) = action, on, before.isOn != true,
+                   group(step.deviceID)?.powerID != nil {
+                    poweredAt[step.deviceID] = Date()
+                }
+            }
+        }
+
+        fastProgress = nil
+        runningScenario = nil
+        if fastCancelled {
+            fastCancelled = false
+            showText("Фаст «\(fast.name)» остановлен")
+            return
+        }
+        if failed.isEmpty {
+            lastRunScenario = sid
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if lastRunScenario == sid { lastRunScenario = nil }
+        } else {
+            let rest = failed.count > 2 ? " и ещё \(failed.count - 2)" : ""
+            let name = fast.name.isEmpty ? "Фаст" : "Фаст «\(fast.name)»"
+            showText("\(name) — не вышло: \(failed.prefix(2).joined(separator: "; "))\(rest)", seconds: 10)
+        }
+    }
+
+    private func perform(_ action: FastAction, on id: String) async {
+        switch action {
+        case .power(let on):
+            await setPower(id, on: on)
+        case .range(let instance, let value):
+            await setRange(id, instance: instance, value: value)
+        case .white(let kelvin):
+            await setColor(id, .temperature(kelvin))
+        case .color(let hue):
+            let control = device(id)?.color
+            await setColor(id, control?.colorValue(hue: hue) ?? .hsv(h: hue, s: 100, v: 100))
+        case .scene(let scene):
+            await setColor(id, .scene(scene))
+        case .mode(let instance, let value):
+            await setMode(id, instance: instance, value: value)
+        case .toggle(let instance, let on):
+            await setToggle(id, instance: instance, value: on)
+        case .pause:
+            break
         }
     }
 
@@ -561,6 +747,10 @@ final class HomeStore: ObservableObject {
         update(&devices[index])
         busyControls.insert(key)
         defer { busyControls.remove(key) }
+        if demoMode {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            return
+        }
 
         do {
             try await YandexIoTClient(token: token).perform([(id: deviceID, actions: [action])])
@@ -609,7 +799,8 @@ final class HomeStore: ObservableObject {
         isConnected = false
         devices = []
         rooms = []
-        scenarios = []
+        yandexScenarios = []
+        rebuildScenarios()
         selectedRoomID = nil
         errorMessage = nil
     }
@@ -625,18 +816,27 @@ final class HomeStore: ObservableObject {
     }
 
     private func show(_ error: Error) {
+        // Идёт фаст — ошибку шага забирает он: повторит попытку и в конце покажет общий итог
+        if errorSink != nil {
+            errorSink?.append(error.localizedDescription)
+            return
+        }
         if let apiError = error as? APIError, case .unauthorized = apiError {
             errorMessage = error.localizedDescription
             return
         }
         if let urlError = error as? URLError {
-            errorMessage = urlError.code == .notConnectedToInternet ? "Нет подключения к интернету." : "Сеть: \(urlError.localizedDescription)"
+            showText(urlError.code == .notConnectedToInternet ? "Нет подключения к интернету." : "Сеть: \(urlError.localizedDescription)")
         } else {
-            errorMessage = error.localizedDescription
+            showText(error.localizedDescription)
         }
+    }
+
+    private func showText(_ text: String, seconds: Double = 6) {
+        errorMessage = text
         errorClearTask?.cancel()
         errorClearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.errorMessage = nil
         }

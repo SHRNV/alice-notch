@@ -2,70 +2,8 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-@MainActor
-final class SettingsWindowController {
-    private let store: HomeStore
-    private var window: NSWindow?
-
-    init(store: HomeStore) {
-        self.store = store
-    }
-
-    func show() {
-        if window == nil {
-            let controller = NSHostingController(rootView: SettingsView(store: store))
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Алиса в чёлке"
-            window.styleMask = [.titled, .closable, .miniaturizable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            self.window = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
-}
-
-struct SettingsView: View {
-    @ObservedObject var store: HomeStore
-    @State private var error: String?
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @AppStorage(Prefs.showScenariosKey) private var showScenarios = true
-    @AppStorage(Prefs.showMapKey) private var showMap = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: "house.circle.fill")
-                    .font(.system(size: 36))
-                    .foregroundStyle(NotchLayout.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Дом с Алисой на Mac").font(.title2.bold())
-                    Text("Наведите курсор на чёлку, чтобы открыть панель")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            ConnectYandexView(store: store)
-
-            Divider()
-
-            PanelTogglesView()
-
-            LaunchAtLoginToggle(error: $error)
-
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(24)
-        .frame(width: 500)
-    }
-}
+// Общие блоки настроек: подключение Яндекса, фича-тоглы панели, автозапуск.
+// Используются в главном окне (MainWindow.swift) и в мастере первого запуска.
 
 // MARK: - Подключение Яндекса (используется в настройках и в мастере первого запуска)
 
@@ -187,7 +125,7 @@ struct PanelTogglesView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Toggle("Показывать сценарии", isOn: $showScenarios)
-                Text("Сценарии из «Дома с Алисой» в панели и в меню-домике; без них панель сразу открывается со списком устройств")
+                Text("Сценарии «Дома с Алисой» и ваши фасты в панели и в меню-домике; без них панель сразу открывается со списком устройств")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 20)

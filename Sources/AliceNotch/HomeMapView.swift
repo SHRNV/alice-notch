@@ -219,14 +219,150 @@ struct HomeMapPanel: View {
             }
             .padding(8)
 
-            Text(home.isDemo ? "демо-квартира · свой план: меню домика → «План квартиры»"
-                             : "клик — свет · правый клик — настройки · тяни — поворот")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.35))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 8)
-                .allowsHitTesting(false)
+            // Внизу карты — фасты маленькими кнопками
+            VStack(spacing: 6) {
+                if home.isDemo {
+                    Text("демо-квартира · свой план: настройки → «Квартира»")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.35))
+                        .allowsHitTesting(false)
+                }
+                FastDock(store: store)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 10)
         }
+    }
+}
+
+/// Под картой: фасты и выбранные сценарии Алисы — маленькие круглые кнопки, запуск в один клик
+struct FastDock: View {
+    @ObservedObject var store: HomeStore
+    @AppStorage(Prefs.dockScenariosKey) private var dockRaw = ""
+    @State private var hovered: String?
+
+    /// Сколько кнопок помещается под картой
+    private let limit = 8
+
+    var body: some View {
+        let docked = Prefs.parsePinned(dockRaw)
+        let fasts = store.scenarios.filter(\.isFast)
+        let alice = docked.compactMap { id in store.scenarios.first { $0.id == id && !$0.isFast } }
+        let all = fasts + alice
+        let shown = Array(all.prefix(limit))
+        let addable = store.scenarios.filter { !$0.isFast && !docked.contains($0.id) }
+
+        VStack(spacing: 5) {
+            if let id = hovered, let item = all.first(where: { $0.id == id }) {
+                Text(item.name.isEmpty ? "Фаст" : item.name)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+            HStack(spacing: 6) {
+                ForEach(shown) { item in
+                    FastDockButton(
+                        icon: item.symbol,
+                        isFast: item.isFast,
+                        active: item.isActive,
+                        running: store.runningScenario == item.id,
+                        done: store.lastRunScenario == item.id,
+                        busy: store.runningScenario != nil
+                    ) {
+                        if store.runningScenario == item.id && item.isFast {
+                            store.cancelFast()
+                        } else {
+                            Task { await store.runScenario(item.id) }
+                        }
+                    }
+                    .onHover { inside in
+                        if inside {
+                            hovered = item.id
+                        } else if hovered == item.id {
+                            hovered = nil
+                        }
+                    }
+                    .contextMenu {
+                        if item.isFast {
+                            Button("Изменить фаст…") { MainWindowController.request(item.id) }
+                            Button("Удалить фаст", role: .destructive) {
+                                store.deleteFast(String(item.id.dropFirst(Fast.scenarioPrefix.count)))
+                            }
+                        } else {
+                            Button("Убрать из-под карты") { Prefs.toggleDock(item.id) }
+                        }
+                    }
+                }
+                Menu {
+                    Button("Новый фаст…") { MainWindowController.request("fast:new") }
+                    if all.count > limit {
+                        Button("Все фасты…") { MainWindowController.request(MainSection.fasts.rawValue) }
+                    }
+                    if !addable.isEmpty {
+                        Divider()
+                        Section("Сценарий Алисы под карту") {
+                            ForEach(addable) { sc in
+                                Button(sc.name) { Prefs.toggleDock(sc.id) }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: all.count > limit ? "ellipsis" : "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.black.opacity(0.45)))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Новый фаст или сценарий Алисы под карту")
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+struct FastDockButton: View {
+    let icon: String
+    /// Фаст — с фиолетовой обводкой; сценарий Алисы — с белой
+    let isFast: Bool
+    let active: Bool
+    let running: Bool
+    let done: Bool
+    /// Сейчас выполняется какой-то сценарий — новые не запускаем
+    let busy: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(done
+                    ? AnyShapeStyle(LinearGradient(colors: [NotchLayout.accent, NotchLayout.accentDeep],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+                    : AnyShapeStyle(Color.black.opacity(hovering ? 0.7 : 0.5)))
+                Circle().strokeBorder((isFast ? NotchLayout.accent : Color.white).opacity(hovering ? 0.95 : 0.45), lineWidth: 1)
+                if running {
+                    ProgressView().controlSize(.small).scaleEffect(0.55)
+                } else {
+                    Image(systemName: done ? "checkmark" : icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(hovering || done ? 1 : 0.85))
+                }
+            }
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle())
+        .disabled((busy && !(running && isFast)) || !active)
+        .help(running && isFast ? "Остановить" : "")
+        .opacity(active ? 1 : 0.4)
+        .onHover { hovering = $0 }
     }
 }
 

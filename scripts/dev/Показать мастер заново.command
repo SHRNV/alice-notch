@@ -4,5 +4,5 @@
 pkill -x AliceNotch 2>/dev/null
 sleep 0.5
 defaults delete dev.alicenotch.app onboardingDone 2>/dev/null
-open "/Applications/Алиса в чёлке.app"
+open "/Applications/AliceNotch.app"
 echo "✓ Мастер сброшен, приложение перезапущено. Окно Терминала можно закрыть."

@@ -28,6 +28,9 @@ final class StatusItemController: NSObject {
         onboarding.showIfNeeded()
     }
 
+    /// Модель загрузки плана — общая для мастера и раздела «Квартира» главного окна
+    var planModel: PlanLoaderModel { planLoader.model }
+
     init(store: HomeStore, notch: NotchController, openSettings: @escaping () -> Void) {
         self.store = store
         self.notch = notch
@@ -120,19 +123,20 @@ final class StatusItemController: NSObject {
                     let entry = item(sc.name, #selector(runScenario(_:)))
                     entry.representedObject = sc.id
                     entry.isEnabled = sc.isActive
-                    entry.image = NSImage(systemSymbolName: ScenarioRow.icon(for: sc.name), accessibilityDescription: nil)
+                    entry.image = NSImage(systemSymbolName: sc.symbol, accessibilityDescription: nil)
                     menu.addItem(entry)
                 }
             }
             if Prefs.showScenarios, !store.scenarios.isEmpty {
                 menu.addItem(.separator())
-                let parent = NSMenuItem(title: "Сценарии", action: nil, keyEquivalent: "")
+                let parent = NSMenuItem(title: "Сценарии и фасты", action: nil, keyEquivalent: "")
                 parent.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
                 let sub = NSMenu()
                 for sc in store.scenarios {
                     let entry = item(sc.name, #selector(runScenario(_:)))
                     entry.representedObject = sc.id
                     entry.isEnabled = sc.isActive
+                    entry.image = NSImage(systemSymbolName: sc.symbol, accessibilityDescription: nil)
                     sub.addItem(entry)
                 }
                 parent.submenu = sub
@@ -142,27 +146,11 @@ final class StatusItemController: NSObject {
             let off = item("Выключить всё", #selector(turnAllOff))
             off.isEnabled = store.displayDevices.contains { $0.isOn == true && $0.turnsOffWithAll }
             menu.addItem(off)
-            menu.addItem(item("Обновить", #selector(refresh), key: "r"))
-            menu.addItem(item("Сохранить список устройств…", #selector(exportDevices)))
         }
 
+        // Всё остальное — обновление, список устройств, план квартиры, мастер — в главном окне
         menu.addItem(.separator())
-        let planItem = NSMenuItem(title: "План квартиры", action: nil, keyEquivalent: "")
-        planItem.image = NSImage(systemSymbolName: "square.split.bottomrightquarter", accessibilityDescription: nil)
-        let planMenu = NSMenu()
-        planMenu.addItem(item("Загрузить план…", #selector(loadPlan)))
-        if PlanStore.hasCustomPlan {
-            planMenu.addItem(item("Показать файл плана в Finder", #selector(revealPlan)))
-            planMenu.addItem(item("Вернуть демо-квартиру", #selector(resetPlan)))
-        } else {
-            let demo = NSMenuItem(title: "Сейчас показана демо-квартира", action: nil, keyEquivalent: "")
-            demo.isEnabled = false
-            planMenu.addItem(demo)
-        }
-        planItem.submenu = planMenu
-        menu.addItem(planItem)
         menu.addItem(item("Настройки…", #selector(showSettings), key: ","))
-        menu.addItem(item("Как начать…", #selector(showOnboarding)))
         menu.addItem(item("Выйти", #selector(quit), key: "q"))
         statusItem.menu = menu
     }
@@ -175,10 +163,10 @@ final class StatusItemController: NSObject {
 
     @objc private func togglePanel() { notch.toggle() }
     @objc private func showSettings() { openSettings() }
-    @objc private func refresh() { Task { await store.refresh() } }
     @objc private func quit() { NSApp.terminate(nil) }
 
-    @objc private func exportDevices() {
+    /// Сохранить полный список устройств в файл (кнопки в разделах «Яндекс» и «Квартира»)
+    private func exportDevices() {
         Task {
             guard let data = await store.exportDevicesJSON() else {
                 store.errorMessage = "Не удалось получить список устройств."
@@ -188,12 +176,6 @@ final class StatusItemController: NSObject {
             let panel = NSSavePanel()
             panel.title = "Список устройств"
             panel.nameFieldStringValue = "alice-devices.json"
-            // Папка проекта, если есть (оттуда список читает Claude), иначе рабочий стол
-            let project = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Claude/Projects/Умный дом", isDirectory: true)
-            panel.directoryURL = FileManager.default.fileExists(atPath: project.path)
-                ? project
-                : FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             guard panel.runModal() == .OK, let url = panel.url else { return }
             do {
                 try data.write(to: url)
@@ -208,22 +190,8 @@ final class StatusItemController: NSObject {
         Task { await store.turnOffAll() }
     }
 
-    @objc private func showOnboarding() {
+    @objc func showOnboarding() {
         onboarding.show()
-    }
-
-    @objc private func loadPlan() {
-        planLoader.show()
-    }
-
-    @objc private func revealPlan() {
-        NSWorkspace.shared.activateFileViewerSelecting([PlanStore.fileURL])
-    }
-
-    @objc private func resetPlan() {
-        PlanStore.resetToDemo()
-        notch.reloadPlan()
-        rebuildMenu()
     }
 
     @objc private func runScenario(_ sender: NSMenuItem) {

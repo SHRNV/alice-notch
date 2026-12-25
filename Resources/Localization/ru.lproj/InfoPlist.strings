@@ -1,0 +1,3 @@
+/* Имя приложения в Finder, «Программах», Launchpad и Spotlight */
+"CFBundleDisplayName" = "Алиса в чёлке";
+"CFBundleName" = "Алиса в чёлке";

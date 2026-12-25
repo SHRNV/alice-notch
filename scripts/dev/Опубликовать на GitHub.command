@@ -1,7 +1,7 @@
 #!/bin/bash
-# Создаёт приватный репозиторий alice-notch на GitHub и выкладывает туда исходники.
+# Создаёт репозиторий alice-notch на GitHub и выкладывает туда исходники.
 # Повторный запуск — сохраняет и отправляет новые изменения.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 
 REPO="alice-notch"
 DESCRIPTION="Алиса в чёлке — «Дом с Алисой» в чёлке MacBook: 3D-карта квартиры, сценарии, устройства"
@@ -67,12 +67,7 @@ else
     else
         MSG="Алиса в чёлке 1.1: панель в чёлке, 3D-карта, сценарии, все типы устройств"
     fi
-    git commit -q -F - <<EOF || fail "Не удалось сохранить изменения (git commit)"
-$MSG
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01R59WrZSXJqwKabLacxgGDb
-EOF
+    git commit -q -m "$MSG" || fail "Не удалось сохранить изменения (git commit)"
     echo "→ Сохранено: $MSG"
 fi
 

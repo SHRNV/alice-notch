@@ -255,7 +255,7 @@ struct OnboardingView: View {
                 Step(number: 4, title: "Загрузите plan.json") {
                     PlanDropZone(model: plan, height: 110)
                 }
-                Text("Можно пропустить и вернуться позже: меню-домик → «План квартиры». А если карта не нужна вовсе — выключите её на следующем шаге.")
+                Text("Можно пропустить и вернуться позже: настройки → «Квартира». А если карта не нужна вовсе — выключите её на следующем шаге.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -288,7 +288,7 @@ struct OnboardingView: View {
                     Text("Что показывать в панели").font(.headline)
                     PanelTogglesView()
                     LaunchAtLoginToggle(error: $error)
-                    Text("Всё это можно поменять позже: меню-домик → «Настройки…»")
+                    Text("Всё это можно поменять позже: шестерёнка в панели или «Настройки…» в меню-домике")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
